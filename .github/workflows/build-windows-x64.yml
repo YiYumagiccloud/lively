@@ -1,0 +1,171 @@
+name: Build Lively (Windows x64 installer)
+
+# Custom build: reference-only wallpaper import (no source file duplication).
+# Builds the WPF core + WinUI front-end for x64 and produces an Inno Setup
+# installer EXE, uploaded as a GitHub Actions artifact.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - core-separation
+      - no-copy-import
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  CORE_PROJECT: src/Lively/Lively/Lively.csproj
+  UI_PROJECT: src/Lively/Lively.UI.WinUI/Lively.UI.WinUI.csproj
+  WATCHDOG_PROJECT: src/Lively/Lively.Utility.Watchdog/Lively.Utility.Watchdog.csproj
+  SOLUTION: src/Lively/Lively.sln
+
+jobs:
+  build:
+    name: Publish + package (x64)
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          dotnet --info
+          Write-Host "MSBuild (VS 2022):"
+          & "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe" -version -nologo
+
+      # --------------------------------------------------------------------
+      # 1. Build the optional/native helper plugins.
+      #    Watchdog targets .NET Framework 4.7.2 and is built with MSBuild.
+      # --------------------------------------------------------------------
+      - name: Build Watchdog (net472)
+        shell: pwsh
+        run: |
+          $msbuild = "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe"
+          if (-not (Test-Path $msbuild)) {
+            $msbuild = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe"
+          }
+          $wdOut = (Resolve-Path "src/Lively/Lively").Path + "\Plugins\Watchdog"
+          & $msbuild $env:WATCHDOG_PROJECT /p:Configuration=Release /p:OutputPath="$wdOut" /m /nologo
+          if ($LASTEXITCODE -ne 0) { throw "Watchdog build failed" }
+          if (-not (Test-Path "src/Lively/Lively/Plugins/Watchdog/Lively.Watchdog.exe")) {
+            Get-ChildItem "src/Lively/Lively/Plugins/Watchdog" | Select-Object Name
+            throw "Watchdog output not found"
+          }
+
+      # --------------------------------------------------------------------
+      # 2. Publish the WinUI front-end into Lively/Plugins/UI (framework-dependent).
+      #    IsMsixRelease must stay false (unpackaged installer build).
+      # --------------------------------------------------------------------
+      - name: Publish UI plugin (win-x64, framework-dependent)
+        shell: pwsh
+        run: |
+          $out = "src/Lively/Lively/Plugins/UI"
+          dotnet publish $env:UI_PROJECT -c Release -r win-x64 --self-contained false `
+            -p:IsMsixRelease=false -p:Platform=x64 -o $out
+          if ($LASTEXITCODE -ne 0) { throw "UI publish failed" }
+
+      # --------------------------------------------------------------------
+      # 3. Download mpv player (x64) used by the media plugin.
+      # --------------------------------------------------------------------
+      - name: Download mpv player (x64)
+        shell: pwsh
+        run: |
+          $dest = "src/Lively/Lively/Plugins/Mpv"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          # Resolve the newest 64-bit mpv build from SourceForge dynamically.
+          $listing = Invoke-WebRequest -Uri "https://sourceforge.net/projects/mpv-player-windows/files/64bit/" -UseBasicParsing
+          $match = [regex]::Match($listing.Content, 'mpv-x86_64-\d+-git-[0-9a-f]+\.7z')
+          if (-not $match.Success) { throw "Could not resolve mpv asset name" }
+          $asset = $match.Value
+          Write-Host "mpv asset: $asset"
+          $mpvUrl = "https://sourceforge.net/projects/mpv-player-windows/files/64bit/$asset/download"
+          Invoke-WebRequest -Uri $mpvUrl -OutFile "$dest\mpv.7z" -RetryAttempts 3
+          & "C:\Program Files\7-Zip\7z.exe" x "$dest\mpv.7z" -o"$dest" -y | Out-Null
+          Remove-Item "$dest\mpv.7z" -Force
+          if (-not (Test-Path "$dest\mpv.exe")) { throw "mpv.exe not found after extraction" }
+
+      # --------------------------------------------------------------------
+      # 4. Publish the WPF core (win-x64, framework-dependent) into installer/Release.
+      #    The core project copies Plugins/** and Bundle/** to output on build.
+      # --------------------------------------------------------------------
+      - name: Publish Lively core (win-x64, framework-dependent)
+        shell: pwsh
+        run: |
+          dotnet publish $env:CORE_PROJECT -c Release -r win-x64 --self-contained false `
+            -p:Platform=x64 -o "src/installer/Release"
+          if ($LASTEXITCODE -ne 0) { throw "Core publish failed" }
+          if (-not (Test-Path "src/installer/Release/Lively.exe")) { throw "Lively.exe missing" }
+          Write-Host "Publish output size:"
+          Get-ChildItem "src/installer/Release" -Recurse | Measure-Object Length -Sum | Select-Object Count,Sum
+
+      # --------------------------------------------------------------------
+      # 5. Prepare Inno Setup runtime dependencies.
+      # --------------------------------------------------------------------
+      - name: Prepare installer dependencies
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src/installer/VC" | Out-Null
+          New-Item -ItemType Directory -Force -Path "src/installer/dotnetcore" | Out-Null
+
+          # Visual C++ 2015-2022 x64 redistributable
+          Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" `
+            -OutFile "src/installer/VC/VC_redist.x64.exe" -RetryAttempts 3
+
+          # .NET Desktop Runtime 9.0.11 x64 (matches Script_x64.iss check)
+          Invoke-WebRequest -Uri "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/9.0.11/windowsdesktop-runtime-9.0.11-win-x64.exe" `
+            -OutFile "src/installer/dotnetcore/windowsdesktop-runtime-9.0.11-win-x64.exe" -RetryAttempts 3
+
+          # NetCoreCheck tool
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2135504" `
+            -OutFile "src/installer/dotnetcore/netcorecheck.exe" -RetryAttempts 3
+
+          Get-ChildItem "src/installer/VC","src/installer/dotnetcore" | Select-Object FullName,Length
+
+      # --------------------------------------------------------------------
+      # 6. Compile the installer with Inno Setup 6.
+      # --------------------------------------------------------------------
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after install" }
+          & $iscc /? | Select-Object -First 3
+
+      - name: Compile installer EXE
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "src/installer/Script_x64.iss" /F"lively-nocopy-x64" /O"artifacts"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed" }
+          Get-ChildItem "artifacts" | Select-Object Name,Length
+
+      # --------------------------------------------------------------------
+      # 7. Upload artifacts (installer + build log).
+      # --------------------------------------------------------------------
+      - name: Upload installer EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: lively-nocopy-x64-installer
+          path: artifacts/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload publish manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: lively-nocopy-x64-manifest
+          path: |
+            src/installer/Release/*.deps.json
+            src/installer/Release/*.runtimeconfig.json
+          if-no-files-found: warn
+          retention-days: 30

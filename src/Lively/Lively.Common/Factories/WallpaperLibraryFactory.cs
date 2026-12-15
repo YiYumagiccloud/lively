@@ -175,55 +175,46 @@ namespace Lively.Common.Factories
             return metadata;
         }
 
-        public async Task ConvertAbsoluteToRelativePathAsync(LivelyInfoModel metadata, string folderPath)
+        /// <summary>
+        /// Finalizes the wallpaper metadata inside the library folder without copying
+        /// the original wallpaper source.
+        /// 
+        /// Custom build behaviour (reference-only import):
+        /// The upstream implementation copied the media file (or the whole project
+        /// directory for web/unity/godot/... wallpapers) into the Lively library and
+        /// rewrote FileName to a relative path with IsAbsolutePath = false. For large
+        /// videos this created a full duplicate on disk.
+        /// 
+        /// This build deliberately keeps metadata.FileName as the absolute path to the
+        /// original file and keeps IsAbsolutePath = true, so that:
+        ///   1) no duplicate copy of the source is ever created;
+        ///   2) deleting the wallpaper (which only removes the library folder) can never
+        ///      delete the original file;
+        ///   3) editing/customising/reloading keeps pointing at the original file.
+        /// For directory projects the original folder is used in place, preserving its
+        /// full structure and resources.
+        /// 
+        /// Only the thumbnail/preview - small images that Lively itself generates inside
+        /// the library folder - are stored as relative file names, matching upstream
+        /// behaviour. We use a plain file-name check (not File.Exists) for these because
+        /// they are produced in parallel (see LibraryPreviewViewModel.Start) and may not
+        /// be flushed to disk yet when this method runs.
+        /// </summary>
+        public Task ConvertAbsoluteToRelativePathAsync(LivelyInfoModel metadata, string folderPath)
         {
             if (!metadata.IsAbsolutePath)
-                return;
+                return Task.CompletedTask;
 
-            switch (metadata.Type)
-            {
-                case WallpaperType.video:
-                case WallpaperType.gif:
-                case WallpaperType.picture:
-                    {
-                        // Copy media file to destination.
-                        var sourcePath = metadata.FileName;
-                        var destinationPath = Path.Combine(folderPath, Path.GetFileName(sourcePath));
-                        await Task.Run(() => File.Copy(sourcePath, destinationPath, false));
-                        // Change fullpath to relative.
-                        metadata.FileName = Path.GetFileName(sourcePath);
-                    }
-                    break;
-                case WallpaperType.unityaudio:
-                case WallpaperType.app:
-                case WallpaperType.web:
-                case WallpaperType.webaudio:
-                case WallpaperType.bizhawk:
-                case WallpaperType.unity:
-                case WallpaperType.godot:
-                    {
-                        // Copy the entire directory containing the file.
-                        var sourceDir = Path.GetDirectoryName(metadata.FileName);
-                        await Task.Run(() => FileUtil.DirectoryCopy(sourceDir, folderPath, true));
-                        // Change fullpath to relative.
-                        metadata.FileName = Path.GetFileName(metadata.FileName);
-                    }
-                    break;
-                case WallpaperType.url:
-                case WallpaperType.videostream:
-                    {
-                        // Nothing to do
-                    }
-                    break;
-            }
+            // Keep the original absolute path and IsAbsolutePath = true; do NOT copy.
+            // metadata.FileName and metadata.IsAbsolutePath are intentionally untouched.
 
-            // Change fullpath to relative.
-            metadata.Thumbnail = File.Exists(metadata.Thumbnail) ? Path.GetFileName(metadata.Thumbnail) : null;
-            metadata.Preview = File.Exists(metadata.Preview) ? Path.GetFileName(metadata.Preview) : null;
-            metadata.IsAbsolutePath = false;
+            // Thumbnail/preview are generated into folderPath by Lively; store relative names.
+            metadata.Thumbnail = string.IsNullOrEmpty(metadata.Thumbnail) ? null : Path.GetFileName(metadata.Thumbnail);
+            metadata.Preview = string.IsNullOrEmpty(metadata.Preview) ? null : Path.GetFileName(metadata.Preview);
 
             // Update wallpaper metadata file.
             JsonStorage<LivelyInfoModel>.StoreData(Path.Combine(folderPath, "LivelyInfo.json"), metadata);
+            return Task.CompletedTask;
         }
     }
 }
