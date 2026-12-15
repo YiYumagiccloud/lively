@@ -94,7 +94,8 @@ jobs:
           $asset = $match.Value
           Write-Host "mpv asset: $asset"
           $mpvUrl = "https://sourceforge.net/projects/mpv-player-windows/files/64bit/$asset/download"
-          Invoke-WebRequest -Uri $mpvUrl -OutFile "$dest\mpv.7z" -RetryAttempts 3
+          curl.exe -fL --retry 3 --retry-delay 2 -o "$dest\mpv.7z" "$mpvUrl"
+          if ($LASTEXITCODE -ne 0) { throw "mpv download failed" }
           & "C:\Program Files\7-Zip\7z.exe" x "$dest\mpv.7z" -o"$dest" -y | Out-Null
           Remove-Item "$dest\mpv.7z" -Force
           if (-not (Test-Path "$dest\mpv.exe")) { throw "mpv.exe not found after extraction" }
@@ -123,16 +124,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path "src/installer/dotnetcore" | Out-Null
 
           # Visual C++ 2015-2022 x64 redistributable
-          Invoke-WebRequest -Uri "https://aka.ms/vs/17/release/vc_redist.x64.exe" `
-            -OutFile "src/installer/VC/VC_redist.x64.exe" -RetryAttempts 3
+          curl.exe -fL --retry 3 --retry-delay 2 -o "src/installer/VC/VC_redist.x64.exe" `
+            "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+          if ($LASTEXITCODE -ne 0) { throw "VC redist download failed" }
 
           # .NET Desktop Runtime 9.0.11 x64 (matches Script_x64.iss check)
-          Invoke-WebRequest -Uri "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/9.0.11/windowsdesktop-runtime-9.0.11-win-x64.exe" `
-            -OutFile "src/installer/dotnetcore/windowsdesktop-runtime-9.0.11-win-x64.exe" -RetryAttempts 3
+          curl.exe -fL --retry 3 --retry-delay 2 -o "src/installer/dotnetcore/windowsdesktop-runtime-9.0.11-win-x64.exe" `
+            "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/9.0.11/windowsdesktop-runtime-9.0.11-win-x64.exe"
+          if ($LASTEXITCODE -ne 0) { throw ".NET runtime download failed" }
 
           # NetCoreCheck tool
-          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/?linkid=2135504" `
-            -OutFile "src/installer/dotnetcore/netcorecheck.exe" -RetryAttempts 3
+          curl.exe -fL --retry 3 --retry-delay 2 -o "src/installer/dotnetcore/netcorecheck.exe" `
+            "https://go.microsoft.com/fwlink/?linkid=2135504"
+          if ($LASTEXITCODE -ne 0) { throw "netcorecheck download failed" }
 
           Get-ChildItem "src/installer/VC","src/installer/dotnetcore" | Select-Object FullName,Length
 
@@ -150,10 +154,13 @@ jobs:
       - name: Compile installer EXE
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           & $iscc "src/installer/Script_x64.iss" /F"lively-nocopy-x64" /O"artifacts"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed" }
-          Get-ChildItem "artifacts" | Select-Object Name,Length
+          $exe = Get-ChildItem "artifacts" -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { throw "Installer EXE not produced" }
+          Write-Host "Installer: $($exe.FullName) ($($exe.Length) bytes)"
 
       # --------------------------------------------------------------------
       # 7. Upload artifacts (installer + build log).
