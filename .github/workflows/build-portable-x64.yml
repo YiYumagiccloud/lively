@@ -1,0 +1,153 @@
+name: Build Lively (Windows x64 portable)
+
+# Portable build: reference-only wallpaper import + self-contained runtime.
+# Produces a "unzip and run" folder (no installer, no registry, no .NET prereq).
+# Placing portable.txt next to Lively.exe redirects all user data (settings,
+# library, logs, cache) into a local "data" folder (see Lively.Models.PortableContext).
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - core-separation
+      - no-copy-import
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  CORE_PROJECT: src/Lively/Lively/Lively.csproj
+  UI_PROJECT: src/Lively/Lively.UI.WinUI/Lively.UI.WinUI.csproj
+  WATCHDOG_PROJECT: src/Lively/Lively.Utility.Watchdog/Lively.Utility.Watchdog.csproj
+
+jobs:
+  build:
+    name: Publish portable (x64, self-contained)
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          dotnet --info
+          & "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe" -version -nologo
+
+      # --------------------------------------------------------------------
+      # 1. Watchdog helper (net472, built with MSBuild, renamed to expected name).
+      # --------------------------------------------------------------------
+      - name: Build Watchdog (net472)
+        shell: pwsh
+        run: |
+          $msbuild = "${env:ProgramFiles}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe"
+          if (-not (Test-Path $msbuild)) {
+            $msbuild = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe"
+          }
+          $wdDir = "src/Lively/Lively/Plugins/Watchdog"
+          $wdOut = (Resolve-Path "src/Lively/Lively").Path + "\Plugins\Watchdog"
+          & $msbuild $env:WATCHDOG_PROJECT /p:Configuration=Release /p:OutputPath="$wdOut" /m /nologo
+          if ($LASTEXITCODE -ne 0) { throw "Watchdog build failed" }
+          Move-Item "$wdDir/Lively.Utility.Watchdog.exe" "$wdDir/Lively.Watchdog.exe" -Force
+          Move-Item "$wdDir/Lively.Utility.Watchdog.exe.config" "$wdDir/Lively.Watchdog.exe.config" -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path "$wdDir/Lively.Watchdog.exe")) { throw "Watchdog output not found" }
+          Get-ChildItem $wdDir | Select-Object Name
+
+      # --------------------------------------------------------------------
+      # 2. UI plugin: self-contained so no .NET runtime is required on target.
+      # --------------------------------------------------------------------
+      - name: Publish UI plugin (win-x64, self-contained)
+        shell: pwsh
+        run: |
+          $out = "src/Lively/Lively/Plugins/UI"
+          dotnet publish $env:UI_PROJECT -c Release -r win-x64 --self-contained true `
+            -p:IsMsixRelease=false -p:Platform=x64 -o $out
+          if ($LASTEXITCODE -ne 0) { throw "UI publish failed" }
+          Get-ChildItem $out | Select-Object -First 8 Name
+
+      # --------------------------------------------------------------------
+      # 3. mpv player (x64) from SourceForge, resolved dynamically.
+      # --------------------------------------------------------------------
+      - name: Download mpv player (x64)
+        shell: pwsh
+        run: |
+          $dest = "src/Lively/Lively/Plugins/Mpv"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $listing = Invoke-WebRequest -Uri "https://sourceforge.net/projects/mpv-player-windows/files/64bit/" -UseBasicParsing
+          $match = [regex]::Match($listing.Content, 'mpv-x86_64-\d+-git-[0-9a-f]+\.7z')
+          if (-not $match.Success) { throw "Could not resolve mpv asset name" }
+          $asset = $match.Value
+          Write-Host "mpv asset: $asset"
+          $mpvUrl = "https://sourceforge.net/projects/mpv-player-windows/files/64bit/$asset/download"
+          curl.exe -fL --retry 3 --retry-delay 2 -o "$dest\mpv.7z" "$mpvUrl"
+          if ($LASTEXITCODE -ne 0) { throw "mpv download failed" }
+          & "C:\Program Files\7-Zip\7z.exe" x "$dest\mpv.7z" -o"$dest" -y | Out-Null
+          Remove-Item "$dest\mpv.7z" -Force
+          if (-not (Test-Path "$dest\mpv.exe")) { throw "mpv.exe not found after extraction" }
+
+      # --------------------------------------------------------------------
+      # 4. Core: self-contained publish into the portable app folder.
+      #    Core project copies Plugins/** and Bundle/** to output on build.
+      # --------------------------------------------------------------------
+      - name: Publish Lively core (win-x64, self-contained)
+        shell: pwsh
+        run: |
+          $out = "artifacts/Lively"
+          dotnet publish $env:CORE_PROJECT -c Release -r win-x64 --self-contained true `
+            -p:Platform=x64 -o $out
+          if ($LASTEXITCODE -ne 0) { throw "Core publish failed" }
+          if (-not (Test-Path "$out/Lively.exe")) { throw "Lively.exe missing" }
+          Write-Host "Publish output size:"
+          Get-ChildItem $out -Recurse | Measure-Object Length -Sum | Select-Object Count,Sum
+
+      # --------------------------------------------------------------------
+      # 5. Drop the portable marker + a short readme, then zip the app folder.
+      # --------------------------------------------------------------------
+      - name: Finalize portable package
+        shell: pwsh
+        run: |
+          $app = "artifacts/Lively"
+          # Marker that enables portable mode (data -> ./data next to Lively.exe).
+          Set-Content -Path "$app/portable.txt" -Value "" -Encoding ASCII
+          $readme = @(
+            "Lively Wallpaper - Portable (x64, no-install)",
+            "=============================================",
+            "1. Extract the whole Lively folder to any location (a USB drive is fine).",
+            "2. Run Lively.exe. No installation and no .NET runtime required.",
+            "",
+            "Portable mode is ACTIVE because portable.txt exists next to Lively.exe.",
+            "All settings, the wallpaper library, logs and cache are stored in the",
+            "data folder next to Lively.exe. Delete data to reset, or remove",
+            "portable.txt to fall back to the default LocalAppData location.",
+            "",
+            "Notes:",
+            "- Keep wallpaper source files wherever you like; this build references",
+            "  video wallpapers by original path and never copies them into the library.",
+            "- Features that need deep OS integration (start with Windows, screensaver)",
+            "  write to the user profile/registry by design and are optional.",
+            "- If Windows marks extracted files as blocked, right-click the folder,",
+            "  Properties, and tick Unblock, then run Lively.exe."
+          )
+          Set-Content -Path "$app/PORTABLE-README.txt" -Value $readme -Encoding UTF8
+          # Zip the app folder (7-Zip is available on the runner).
+          & "C:\Program Files\7-Zip\7z.exe" a -tzip "artifacts/lively-nocopy-portable-x64.zip" ".\artifacts\Lively\*" -r | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "zip failed" }
+          Get-ChildItem "artifacts" -Filter *.zip | Select-Object Name,Length
+
+      # --------------------------------------------------------------------
+      # 6. Upload the portable zip.
+      # --------------------------------------------------------------------
+      - name: Upload portable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: lively-nocopy-portable-x64
+          path: artifacts/*.zip
+          if-no-files-found: error
+          retention-days: 30

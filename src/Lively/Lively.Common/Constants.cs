@@ -1,4 +1,5 @@
 ﻿using Lively.Common.Helpers;
+using Lively.Models;
 using Lively.Models.Enums;
 using System;
 using System.IO;
@@ -9,7 +10,7 @@ namespace Lively.Common
     {
         public static class CommonPaths
         {
-            public static string AppDataDir { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ApplicationType.Name);
+            public static string AppDataDir { get; } = PortableContext.AppDataDir;
             public static string LogDir { get; } = Path.Combine(AppDataDir, "logs");
             public static string LogDirUI { get; } = Path.Combine(AppDataDir, "UI"); //temp use..
             public static string TempDir { get; } = Path.Combine(AppDataDir, "temp");
