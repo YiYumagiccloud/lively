@@ -53,13 +53,19 @@ jobs:
           if (-not (Test-Path $msbuild)) {
             $msbuild = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe"
           }
+          $wdDir = "src/Lively/Lively/Plugins/Watchdog"
           $wdOut = (Resolve-Path "src/Lively/Lively").Path + "\Plugins\Watchdog"
           & $msbuild $env:WATCHDOG_PROJECT /p:Configuration=Release /p:OutputPath="$wdOut" /m /nologo
           if ($LASTEXITCODE -ne 0) { throw "Watchdog build failed" }
-          if (-not (Test-Path "src/Lively/Lively/Plugins/Watchdog/Lively.Watchdog.exe")) {
-            Get-ChildItem "src/Lively/Lively/Plugins/Watchdog" | Select-Object Name
+          # Runtime expects Plugins/Watchdog/Lively.Watchdog.exe (see WatchdogProcess.cs),
+          # but the project assembly is named Lively.Utility.Watchdog -> rename it.
+          Move-Item "$wdDir/Lively.Utility.Watchdog.exe" "$wdDir/Lively.Watchdog.exe" -Force
+          Move-Item "$wdDir/Lively.Utility.Watchdog.exe.config" "$wdDir/Lively.Watchdog.exe.config" -Force -ErrorAction SilentlyContinue
+          if (-not (Test-Path "$wdDir/Lively.Watchdog.exe")) {
+            Get-ChildItem $wdDir | Select-Object Name
             throw "Watchdog output not found"
           }
+          Get-ChildItem $wdDir | Select-Object Name
 
       # --------------------------------------------------------------------
       # 2. Publish the WinUI front-end into Lively/Plugins/UI (framework-dependent).
