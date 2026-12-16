@@ -71,7 +71,15 @@ namespace Lively.Common
 
         public static class SingleInstance
         {
-            public static string UniqueAppName { get; } = "LIVELY:DESKTOPWALLPAPERSYSTEM";
+            // Portable builds use a distinct instance identity so they never
+            // collide with an installed copy (or another portable copy running
+            // under a different path). Without this, a running Lively instance
+            // grabs the global mutex and the newly launched portable process
+            // forwards its "show UI" request to that instance then exits,
+            // which looks like "double-click does nothing".
+            public static string UniqueAppName { get; } = PortableContext.IsPortable
+                ? "LIVELY:DESKTOPWALLPAPERSYSTEM:PORTABLE"
+                : "LIVELY:DESKTOPWALLPAPERSYSTEM";
             public static string PipeServerName { get; } = UniqueAppName + Environment.UserName; //backward compatibility < v1.9
             public static string GrpcPipeServerName { get; } = "Grpc_" + PipeServerName;
         }

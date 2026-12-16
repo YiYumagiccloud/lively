@@ -120,7 +120,8 @@ jobs:
             "Lively Wallpaper - Portable (x64, no-install)",
             "=============================================",
             "1. Extract the whole Lively folder to any location (a USB drive is fine).",
-            "2. Run Lively.exe. No installation and no .NET runtime required.",
+            "2. Double-click START-HERE.bat (recommended: it unblocks files and starts the app).",
+            "   You can also run Lively.exe directly. No install and no .NET runtime required.",
             "",
             "Portable mode is ACTIVE because portable.txt exists next to Lively.exe.",
             "All settings, the wallpaper library, logs and cache are stored in the",
@@ -136,6 +137,30 @@ jobs:
             "  Properties, and tick Unblock, then run Lively.exe."
           )
           Set-Content -Path "$app/PORTABLE-README.txt" -Value $readme -Encoding UTF8
+          # Diagnostic launcher: unblocks downloaded files (Mark-of-the-Web),
+          # warns about a running installed copy, then starts Lively.
+          $launcher = @(
+            '@echo off',
+            'chcp 65001 >nul',
+            'title Lively Portable - Launcher',
+            'cd /d "%~dp0"',
+            'echo ========================================================',
+            'echo  Lively Wallpaper - Portable Launcher',
+            'echo ========================================================',
+            'echo.',
+            'echo [1/3] Unblocking files downloaded from the internet...',
+            'powershell -NoProfile -Command "Get-ChildItem -Recurse -File | Unblock-File" >nul 2>&1',
+            'echo       done.',
+            'echo [2/3] Checking for another Lively instance...',
+            'tasklist /FI "IMAGENAME eq Lively.exe" 2^>NUL ^| find /I "Lively.exe" >NUL',
+            'if %ERRORLEVEL%==0 echo       NOTE: another Lively.exe is running; portable build is isolated and will start its own instance.',
+            'echo [3/3] Starting Lively.exe ...',
+            'start "" "Lively.exe"',
+            'echo.',
+            'echo If the app does not appear, check the log folder: %~dp0data\logs',
+            'timeout /t 8 /nobreak >nul'
+          )
+          Set-Content -Path "$app/START-HERE.bat" -Value $launcher -Encoding ASCII
           # Zip the app folder (7-Zip is available on the runner).
           & "C:\Program Files\7-Zip\7z.exe" a -tzip "artifacts/lively-nocopy-portable-x64.zip" ".\artifacts\Lively\*" -r | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "zip failed" }
