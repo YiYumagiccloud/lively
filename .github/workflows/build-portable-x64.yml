@@ -137,6 +137,15 @@ jobs:
             "  Properties, and tick Unblock, then run Lively.exe."
           )
           Set-Content -Path "$app/PORTABLE-README.txt" -Value $readme -Encoding UTF8
+
+          # Redirect NLog file target into the portable data folder so logs are
+          # self-contained (the shipped Nlog.config hardcodes LocalAppData).
+          # ${basedir} == folder containing Lively.exe == portable app root.
+          $nlogPath = "$app/Nlog.config"
+          if (Test-Path $nlogPath) {
+            (Get-Content $nlogPath -Raw) -replace '\$\{specialfolder:LocalApplicationData\}/Lively Wallpaper/logs/', '${basedir}/data/logs/' | Set-Content $nlogPath -Encoding UTF8
+          }
+
           # Diagnostic launcher: unblocks downloaded files (Mark-of-the-Web),
           # warns about a running installed copy, then starts Lively.
           $launcher = @(
@@ -152,7 +161,7 @@ jobs:
             'powershell -NoProfile -Command "Get-ChildItem -Recurse -File | Unblock-File" >nul 2>&1',
             'echo       done.',
             'echo [2/3] Checking for another Lively instance...',
-            'tasklist /FI "IMAGENAME eq Lively.exe" 2^>NUL ^| find /I "Lively.exe" >NUL',
+            'tasklist /FI "IMAGENAME eq Lively.exe" 2>NUL | find /I "Lively.exe" >NUL',
             'if %ERRORLEVEL%==0 echo       NOTE: another Lively.exe is running; portable build is isolated and will start its own instance.',
             'echo [3/3] Starting Lively.exe ...',
             'start "" "Lively.exe"',

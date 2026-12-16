@@ -25,8 +25,33 @@ namespace Lively.Models
         /// <summary>
         /// Root directory for all persistent user data.
         /// </summary>
-        public static string AppDataDir { get; } = IsPortable
-            ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lively Wallpaper");
+        public static string AppDataDir { get; } = ResolveAppDataDir();
+
+        private static string ResolveAppDataDir()
+        {
+            if (!IsPortable)
+            {
+                // Installed build: keep the original behavior untouched. The
+                // installer (or a previous run) creates this folder, as before.
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Lively Wallpaper");
+            }
+
+            // Portable build has no installer to pre-create the data folder.
+            // UserSettingsService writes Settings.json while the DI container
+            // is being built -- which happens BEFORE AppInitializer creates the
+            // required directories. Create it here, at the earliest possible
+            // moment, otherwise the very first write throws DirectoryNotFound
+            // and the app exits before showing any UI.
+            var dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
+            try
+            {
+                Directory.CreateDirectory(dir);
+            }
+            catch (Exception)
+            {
+                // Let the normal startup path report any real filesystem error.
+            }
+            return dir;
+        }
     }
 }
